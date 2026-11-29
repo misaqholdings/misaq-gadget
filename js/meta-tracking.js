@@ -1,4 +1,6 @@
 /* MISAQ Gadget centralized Meta Pixel & retargeting tracking.
+ * 100% Product-Agnostic: Automatically detects any product from form attributes,
+ * meta tags, or URL slug without needing manual code edits per product.
  * Website-only browsing signals; Lead/Purchase remain staff-verified server events.
  * Include once on every HTML page: <script src="/js/meta-tracking.js" defer></script>
  */
@@ -6,21 +8,43 @@
   'use strict';
   if (window.__misaqMetaTrackingInitialized) return;
   window.__misaqMetaTrackingInitialized = true;
+
   const PIXEL_ID = '2296738321065012';
-  const productCodes = {
-    'q86-earbuds': 'Q86',
-    'q10-earbuds': 'Q10',
-    'silver-crest-airfryer': 'AIRFRYER'
-  };
-  const segment = (location.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
-  const form = document.getElementById('orderForm');
-  // Future product pages can supply data-product-code on their form.
-  // Otherwise derive a stable code from the first product URL segment.
-  const productCode = form
-    ? (String(form.dataset.productCode || '').trim() ||
-       productCodes[segment] ||
-       (segment && segment !== 'index.html' ? segment.toUpperCase().replace(/[^A-Z0-9_-]/g, '_') : null))
-    : null;
+
+  function detectProductMeta() {
+    const form = document.getElementById('orderForm');
+    const metaCode = document.querySelector('meta[name="product-code"]')?.content;
+    const metaName = document.querySelector('meta[name="product-name"]')?.content;
+    const metaPrice = document.querySelector('meta[name="product-price"]')?.content;
+
+    // Derive product code automatically from URL slug if data-product-code is omitted
+    // e.g., "/k06-helmet-earphone/" -> "K06", "/q86-earbuds/" -> "Q86", "/silver-crest-airfryer/" -> "SILVER_CREST_AIRFRYER"
+    const segment = (location.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
+    let slugCode = '';
+    if (segment && segment !== 'index.html' && segment !== 'thank-you.html' && segment !== 'contact.html' && segment !== 'returns-refunds.html' && segment !== 'terms-conditions.html') {
+      const firstToken = segment.split('-')[0];
+      if (/^[a-z]{1,4}\d{1,5}$/i.test(firstToken)) {
+        slugCode = firstToken.toUpperCase();
+      } else {
+        slugCode = segment.toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+      }
+    }
+
+    const rawCode = (form && form.dataset.productCode) || metaCode || slugCode || '';
+    const productCode = String(rawCode).trim().toUpperCase();
+
+    const rawName = (form && form.dataset.product) || metaName || document.title.split('|')[0].trim() || productCode;
+    const productName = String(rawName).trim();
+
+    const priceElText = document.querySelector('.price-new')?.textContent || '';
+    const parsedDomPrice = Number(priceElText.replace(/[^0-9.]/g, ''));
+    const rawPrice = (form && form.dataset.price) !== undefined
+      ? Number(form.dataset.price)
+      : (metaPrice !== undefined ? Number(metaPrice) : parsedDomPrice);
+    const price = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : null;
+
+    return { form, productCode, productName, price };
+  }
 
   if (!window.fbq) {
     !function(f,b,e,v,n,t,s) {
@@ -32,21 +56,23 @@
       s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s);
     }(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
   }
+
   window.fbq('init', PIXEL_ID);
   window.fbq('track', 'PageView');
 
-  // Product metadata comes from the existing shared order form, not separate tracking code.
-  if (!form || !productCode) return;
-  const productName = String(form.dataset.product || productCode);
-  const price = Number(form.dataset.price);
+  const { form, productCode, productName, price } = detectProductMeta();
+  if (!productCode) return;
+
   const details = {
     content_ids: [productCode],
     content_type: 'product',
     content_name: productName,
     currency: 'BDT'
   };
-  if (Number.isFinite(price) && price >= 0) details.value = price;
+  if (price !== null) details.value = price;
   window.fbq('track', 'ViewContent', details);
+
+  if (!form) return;
 
   let checkoutStarted = false;
   function onFormActivity(e) {
@@ -57,12 +83,14 @@
     const checkout = {
       content_ids: [productCode],
       content_type: 'product',
+      content_name: productName,
       num_items: quantity,
       currency: 'BDT'
     };
-    if (Number.isFinite(price) && price >= 0) checkout.value = price * quantity;
+    if (price !== null) checkout.value = price * quantity;
     window.fbq('track', 'InitiateCheckout', checkout);
   }
+
   form.addEventListener('focusin', onFormActivity);
   form.addEventListener('click', onFormActivity);
 })();
