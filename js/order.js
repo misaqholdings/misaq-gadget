@@ -34,30 +34,6 @@
 // ============================================================
 
 const ORDER_ENDPOINT = "https://misaq-sales-bot.misaqholdings.workers.dev/api/v1/public/orders";
-const TURNSTILE_SITE_KEY = "0x4AAAAAAFXe1GGiKhYIy63x";
-let turnstileWidget = null;
-
-async function getTurnstileToken() {
-  if (!TURNSTILE_SITE_KEY) throw Error("Turnstile configuration pending");
-  if (!window.turnstile) {
-    await new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-      script.onload = () => window.turnstile ? resolve() : reject(new Error("turnstile_api_unavailable"));
-      script.onerror = () => reject(new Error("turnstile_script_blocked"));
-      document.head.append(script);
-    });
-  }
-  if (!turnstileWidget) {
-    const div = document.createElement("div");
-    div.id = "misaq-turnstile";
-    form.appendChild(div);
-    turnstileWidget = window.turnstile.render(div, { sitekey: TURNSTILE_SITE_KEY });
-  }
-  const token = window.turnstile.getResponse(turnstileWidget);
-  if (!token) throw Error("অনুগ্রহ করে নিরাপত্তা যাচাই সম্পন্ন করুন।");
-  return token;
-}
 
 
 // ============================================================
@@ -85,25 +61,6 @@ const PRODUCT_CODE = (
 
 const PRODUCT_PRICE =
   parseInt(form ? form.dataset.price : "0", 10) || 0;
-
-// Render the Turnstile widget before checkout so the customer can complete verification.
-{
-  const initializeTurnstile = () => {
-    getTurnstileToken().catch(err => {
-      const msg = String(err?.message || err);
-      if (msg !== "অনুগ্রহ করে নিরাপত্তা যাচাই সম্পন্ন করুন।") {
-        console.warn("Checkout verification cannot load:", msg);
-        const status = document.getElementById("formStatus");
-        if (status) {
-          status.dataset.state = "error";
-          status.textContent = "নিরাপত্তা যাচাই লোড হয়নি। VPN/Ad Blocker বন্ধ করে Refresh করুন; যাচাই ছাড়া অর্ডার পাঠানো হবে না।";
-        }
-      }
-    });
-  };
-  if (document.readyState === "complete") initializeTurnstile();
-  else window.addEventListener("load", initializeTurnstile, { once: true });
-}
 
 const qtyInput = document.getElementById("quantity");
 const deliveryZoneInput = document.getElementById("deliveryZone");
@@ -702,7 +659,6 @@ form.addEventListener("submit", async (e) => {
 
   try {
     if (PRODUCT_CODE) {
-      payload.turnstileToken = await getTurnstileToken();
       const response = await fetch(ORDER_ENDPOINT, {
         method: "POST",
         mode: "cors",
@@ -713,7 +669,6 @@ form.addEventListener("submit", async (e) => {
       if (!response.ok || result.ok !== true || result.order_id !== eventId) {
         throw Error(result.error || "Order not accepted by D1");
       }
-      window.turnstile.reset(turnstileWidget);
       sessionStorage.removeItem(pendingKey);
     } else {
       throw Error("product_code_missing");
@@ -742,17 +697,7 @@ form.addEventListener("submit", async (e) => {
     formStatus.dataset.state = "error";
     const reason = String(err?.message || "network_error");
 
-    if (reason === "অনুগ্রহ করে নিরাপত্তা যাচাই সম্পন্ন করুন।") {
-      showFormError(
-        "অনুগ্রহ করে নিরাপত্তা যাচাই (Verify) সম্পন্ন করুন, তারপর আবার অর্ডার কনফার্ম করুন।",
-        document.getElementById("misaq-turnstile")
-      );
-      return;
-    }
-
     const known = [
-      "turnstile_script_blocked",
-      "turnstile_api_unavailable",
       "incomplete_prior_order_contact_support",
       "bot_verification_failed",
       "intake_disabled",
@@ -768,9 +713,6 @@ form.addEventListener("submit", async (e) => {
 
     if (diagnostic === "invalid_details") {
       try { sessionStorage.removeItem(pendingKey); } catch (_) {}
-    }
-    if (PRODUCT_CODE && window.turnstile && turnstileWidget !== null) {
-      try { window.turnstile.reset(turnstileWidget); } catch (_) {}
     }
 
     if (diagnostic === "invalid_details") {
